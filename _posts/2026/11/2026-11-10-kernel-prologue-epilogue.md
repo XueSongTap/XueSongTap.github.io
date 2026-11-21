@@ -63,18 +63,18 @@ tensor core 吞吐翻了几倍，prologue/epilogue 却没有同比变快，所�
 - **Decode GEMM**：M = 1/16/64，K 循环很短，每个 tile 的 prologue/epilogue 摊不开。
 - **MoE**：每个 expert 分到的 token 少，大量小 GEMM，边界数量成倍增加。
 - **Attention decode**：query 长度通常是 1，FlashAttention 只沿 batch 和 query block
-  并行，batch=1 时连 1% 的 GPU 都用不满，这正是 Flash-Decoding 出现的原因 [24]
-  沿 KV 切分之后，每个 split 都要额外写一次 partial O 和 LSE，再由 combine 收尾
+  并行，batch=1 时连 1% 的 GPU 都用不满，这正是 Flash-Decoding 出现的原因 [24]。
+  沿 KV 切分之后，每个 split 都要额外写一次 partial O 和 LSE，再由 combine 收尾，
   也就是**多出了一段 epilogue**。
 
-在这些场景里，prologue/epilogue 占到 20–40% 并不罕见
+在这些场景里，prologue/epilogue 占到 20–40% 并不罕见。
 
 ## 3. GEMM：两段里到底装了什么
 
 ### 3.1 Prologue
 
 - 累加器清零（Hopper 在寄存器里，Blackwell 在 TMEM 里 [9][40]）；
-- 取 TMA descriptor（可以 `prefetch.tensormap` 提前取）、初始化 mbarrier 和 pipeline stage；
+- 取 TMA descriptor（可以 `prefetch.tensormap` 提前取 [11]）、初始化 mbarrier 和 pipeline stage；
 - 分配 TMEM（Blackwell `tcgen05.alloc`）；
 - warp specialization 的角色分工：producer warp 负责 TMA，consumer warp 负责 MMA [2][10]；
 - cluster launch 时建立 cluster barrier / DSMEM，必要时为 TMA multicast 做准备 [27]；
@@ -221,7 +221,7 @@ CTA 0: [pro][main tile0][epi tile0]
    （Pranjal 的 H100 worklog 用 Hilbert 曲线排 tile，最终在 N=4096 上比 cuBLAS 快约 7% [15]），
    也可以接 Stream-K 来消除尾波。
 
-这几项各自的收益不大，叠在一起，在中等 shape 上通常就能拿到几个百分点。
+这几项各自的收益不大，叠在一起，在中等 shape 上通常就能拿到几个百分点，小 shape 下收益会更明显。
 Triton 的 persistent matmul 教程可以直接对比 naive、persistent、TMA persistent 几种写法的
 吞吐差异 [14]。
 
@@ -235,10 +235,10 @@ CUTLASS 在 Hopper 上有两种 warp-specialized persistent 调度 [7][10]：
   一个在做 MMA 时，另一个在做 epilogue，然后两者交换。**epilogue 被藏在了另一个 tile 的
   mainloop 后面。**
 
-FA3 把同样的思路用在 attention 上：一个 warpgroup 做 softmax 时，另一个做 GEMM [23]。
+FA3 把同样的思路用在 attention 上：一个 warpgroup 做 softmax 时，另一个做 GEMM [23]；FA4 在 Blackwell 上也延续了类似的多阶段重叠思路 [28]。
 
 还有一个细节：persistent Ping-Pong 下 epilogue 用的 shared memory 不能再和 A/B 的
-buffer 复用（非 persistent 时可以），所以 SMEM 预算会更紧 [12]。
+buffer 复用（非 persistent 时可以），所以 SMEM 预算会更紧 [12][13]。
 
 ### 6.4 Blackwell：TMEM 累加器双缓冲
 
@@ -321,14 +321,15 @@ Programmatic Dependent Launch（sm_90+）允许 secondary kernel 在 primary 还
 就启动 [19][8]：
 
 - primary 在合适的时机调用 `cudaTriggerProgrammaticLaunchCompletion()`
-  （PTX 里是 `griddepcontrol.launch_dependents`）；
+  （PTX 里是 `griddepcontrol.launch_dependents` [42]）；
 - secondary 先做不依赖上游的 prologue（建 barrier、取 descriptor、读权重），
   再调用 `cudaGridDependencySynchronize()`（`griddepcontrol.wait`）等待上游的结果可见；
 - 两个 kernel 的边界就此重叠。
 
 需要注意两点：一是 overlap 是**机会性的**，官方文档明确说不保证一定发生 [19]；
-二是 `cudaGridDependencySynchronize()` 之前读到的上游数据**没有可见性保证**。
-如果在 sync 之前用 `ld.global.nc` 读上游刚写的数据，就会踩坑。
+二是 `cudaGridDependencySynchronize()` 之前读到的上游数据**没有可见性保证**；
+更隐蔽的是 `ld.global.nc`（`__ldg`）不在 PTX 内存模型内，即便源码写在 sync 之后，
+ptxas 依然可能把它重排到 sync 前面，从而读到旧数据（详见 [PTX 内存一致性]({% post_url 2026/11/2026-11-10-ptx-memory-consistency %})）。
 
 ### 8.2 CUDA Graph
 
@@ -417,21 +418,11 @@ if (threadIdx.x == 0) record(blockIdx.x, t0, t1, t2, t3);
 
 ## 11. 结语
 
-- **Prologue 灌流水线，epilogue 排流水线**。这两段时间里 tensor core 都在闲着。
-- mainloop 越快、shape 越小，这两段的占比越大。在 decode 和 MoE 的时代，
-  它们已经不再是“几个点”的问题。
-- 业界的手段可以分三层：**kernel 内**用 persistent + 跨 tile overlap（Ping-Pong、
-  TMEM 双缓冲、Stream-K）；**epilogue 本身**用 fusion 和异步写回；**kernel 间**用 PDL、
-  CUDA Graph 和 megakernel。
-- 这三层做的都是同一件事：**减少边界，或者把边界藏到别的工作后面。**
+Prologue 灌流水线，epilogue 排流水线，这两段时间里 tensor core 都在闲着。mainloop 越快、shape 越小，它们占的比重就越显眼——到了 decode 和 MoE 场景，边界早就不只是“几个点”的边角料。
 
-### 还没想清楚的问题
+前面三类手段（kernel 内的 persistent 与跨 tile overlap、epilogue 自身的融合与异步写回、kernel 间的 PDL / CUDA Graph / megakernel）其实都在做同一件事：**减少边界，或者把边界藏到别的工作后面。**
 
-- persistent 跨 tile 在什么 occupancy / tile 数下收益最大？有没有简单的预测模型？
-- TMEM 双缓冲和更大 tile / 2-CTA MMA 之间，什么时候选哪一个？
-- epilogue fusion 什么时候应该拆回独立 kernel？
-- PDL 和 persistent kernel 叠加使用时，trigger 放在哪里最合适？
-- megakernel 相对“persistent 单算子 + PDL + CUDA Graph”的组合，真实增量有多大？
+不过具体落到工程选型上，还有几个值得继续量化的权衡：TMEM 双缓冲和更大 tile / 2-CTA MMA 之间的切换点在哪、epilogue fusion 重到什么程度反而不如拆回独立 kernel，以及 megakernel 相对“persistent 单算子 + PDL + CUDA Graph”这套强 baseline 的真实增量到底有多大。这些大多依赖目标 shape 和具体硬件，最终还是要回到实测。
 
 ---
 
@@ -480,7 +471,7 @@ if (threadIdx.x == 0) record(blockIdx.x, t0, t1, t2, t3);
 30. Hazy Research. *How Many Llamas Can Dance in the Span of a Kernel?* https://hazyresearch.stanford.edu/blog/2025-09-28-tp-llama-intro
 31. Spector et al. *ThunderKittens: Simple, Fast, and Adorable AI Kernels.* https://arxiv.org/abs/2410.20399
 32. Cheng et al. *MPK: A Compiler and Runtime for Mega-Kernelizing Tensor Programs.* OSDI 2026. https://arxiv.org/abs/2512.22219 ；代码：https://github.com/mirage-project/mirage
-33. ThunderMLA 介绍（二手总结）. https://blog.gopenai.com/thundermla-optimizing-llm-inference-flashmla-faster-and-fused-er-bddabfb8daac ；代码见 https://github.com/HazyResearch/ThunderKittens
+33. Hazy Research. *ThunderKittens*（含 ThunderMLA 实现）. https://github.com/HazyResearch/ThunderKittens
 34. Cohere. *Megakernels.* https://cohere.com/blog/megakernels
 
 **Epilogue fusion 的近期工作**

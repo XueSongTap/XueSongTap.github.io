@@ -27,11 +27,11 @@ Coding Agent 的交互要长得多。它可能先读代码，再改文件、跑�
 
 所以需求的变化主要发生在任务内部：一个任务要调多少轮模型、上下文有多长、要不要并行探索多个方案，都会影响资源消耗。光统计“每天有多少次用户提问”，已经很难描述真实负载了。
 
-压力也不只落在计算上。DualPath 研究了多轮 Agent 推理中的 KV-Cache 加载：在它分析的分离式系统里，Prefill 侧的存储网卡打满了，Decode 侧对应的资源却闲着，整体吞吐被 I/O 卡住。[3] Agent 任务一多，计算、存储和网络可能同时吃紧。
+压力也不只落在计算上。DualPath 研究了多轮 Agent 推理中的 KV-Cache 加载：在它分析的分离式系统里，Prefill 侧的存储网卡打满了，Decode 侧对应的资源却闲着，整体吞吐被 I/O 卡住。[2] Agent 任务一多，计算、存储和网络可能同时吃紧。
 
 这类长时间运行的 AI Agent 任务越来越多，湾区的公司也开始抢着锁定算力。
 
-Anthropic 在 2026 年 5 月的官方公告中披露，拿下了 Colossus 1 的全部算力，新增超过 300 MW、超过 22 万张 NVIDIA GPU，同时提高了部分 Claude 产品的使用上限。[4] 
+Anthropic 在 2026 年 5 月的官方公告中披露，拿下了 Colossus 1 的全部算力，新增超过 300 MW、超过 22 万张 NVIDIA GPU，同时提高了部分 Claude 产品的使用上限。[3]
 
 ## 2 推理需求扩大，新的 AI 芯片机会
 
@@ -39,13 +39,13 @@ Anthropic 在 2026 年 5 月的官方公告中披露，拿下了 Colossus 1 的�
 
 训练侧关心的是大规模计算能不能高效跑完；面向用户的推理还得操心等待时间、请求分布、上下文和服务成本。所以芯片设计的取舍也变了：计算能力要和内存、网络、服务方式放在一起优化。
 
-OpenAI 和 Broadcom 公布的 Jalapeño 就是这个思路：官方资料把模型、kernel、内存、网络和 serving 模式都当作设计输入，面向 LLM 推理做协同优化，首次部署计划在 2026 年底开始。[5]
+OpenAI 和 Broadcom 公布的 Jalapeño 就是这个思路：官方资料把模型、kernel、内存、网络和 serving 模式都当作设计输入，面向 LLM 推理做协同优化，首次部署计划在 2026 年底开始。[4]
 
 ## 3 单颗裸片做不大，就把集成范围继续扩大
 
 芯片设计之外，制造生态也在跟着新需求调整。SEMICON Taiwan 上台积电没有设展位，但团队一直在走访供应商，高管也在论坛上抛出技术问题。这些需求顺着供应链往下传，推着材料和设备厂商去找解法。[1，05:58–06:37]
 
-其中最直接的一个需求，是扩大集成范围。单颗逻辑裸片的尺寸受光刻曝光场限制，而 AI 系统又想塞进更多计算部件和内存。先进封装给了一条出路：在更大的中介层和封装里连接多个裸片与 HBM。[6][7]
+其中最直接的一个需求，是扩大集成范围。单颗逻辑裸片的尺寸受光刻曝光场限制，而 AI 系统又想塞进更多计算部件和内存。先进封装给了一条出路：在更大的中介层和封装里连接多个裸片与 HBM。[5][6]
 
 ![CoWoS 尺寸扩展路线图](/img/2026/10/03/cowos-size-scaling.jpg)
 
@@ -53,11 +53,13 @@ OpenAI 和 Broadcom 公布的 Jalapeño 就是这个思路：官方资料把模�
 
 图中的 reticle 倍数说的是中介层这类封装的集成尺度，不是单颗逻辑裸片的面积。
 
-台积电 2026 年技术论坛的资料显示，5.5-reticle CoWoS 已经投产；14-reticle、约 10 个大型计算裸片加 20 个 HBM 堆栈，是 2028 年的目标。[6] 
+台积电 2026 年技术论坛的资料显示，5.5-reticle CoWoS 已经投产；14-reticle、约 10 个大型计算裸片加 20 个 HBM 堆栈，是 2028 年的目标。[5]
 
 封装做大之后，材料和加工设备也得跟上。玻璃面板这类方案需要配套的加工和搬运设备，还要稳定解决翘曲、裂纹等问题。展会上已经能看到适配方形面板的搬运设备，设备端也在做准备了。[1，07:10–08:07]
 
 ![方形面板搬运设备](/img/2026/10/03/square-panel-handler.jpg)
+
+*适配方形面板的搬运设备，对应讲解区间 07:10–08:07。*
 
 ## 4 算力紧缺，对不同公司意味着什么
 
@@ -65,7 +67,7 @@ OpenAI 和 Broadcom 公布的 Jalapeño 就是这个思路：官方资料把模�
 
 ### 4.1 Neocloud：客户急着买，交付压力也在增加
 
-Neocloud 指以 AI 训练和推理基础设施为主营业务的云厂商，CoreWeave、Nebius 都属于这一类。客户买的不只是 GPU 算力，还有集群网络、存储和作业运行环境。CoreWeave 提供 GPU 实例、InfiniBand / Ethernet 网络以及 Kubernetes / Slurm 等服务；Nebius 同样面向训练和推理，提供 GPU 和 InfiniBand 等基础设施。[11][12]
+Neocloud 指以 AI 训练和推理基础设施为主营业务的云厂商，CoreWeave、Nebius 都属于这一类。客户买的不只是 GPU 算力，还有集群网络、存储和作业运行环境。CoreWeave 提供 GPU 实例、InfiniBand / Ethernet 网络以及 Kubernetes / Slurm 等服务；Nebius 同样面向训练和推理，提供 GPU 和 InfiniBand 等基础设施。[10][11]
 
 算力短缺对这些公司是好事。手里有现成集群的供应商，面对的是急着开跑作业的客户：价格当然要紧，但容量够不够、什么时候能开始、能连续用多久，同样要紧。
 
@@ -97,9 +99,9 @@ Neocloud 指以 AI 训练和推理基础设施为主营业务的云厂商，Core
 
 和四处找训练资源的创业团队相比，OpenAI、Anthropic 有能力安排大规模采购和长期合作。
 
-前文提到的 Anthropic 与 SpaceX 的合作就是一例：拿下 Colossus 1 的全部算力，新增超过 300 MW 和超过 22 万张 GPU。[4]
+前文提到的 Anthropic 与 SpaceX 的合作就是一例：拿下 Colossus 1 的全部算力，新增超过 300 MW 和超过 22 万张 GPU。[3]
 
-Dylan Patel 在 2026 年 8 月的访谈中预计，**到 2026 年底，OpenAI 和 Anthropic 各自会超过 5 GW**。这个年末预测包含租用资源，指的是它们能拿到的容量，不是当时已有的自建机房规模。[9]
+Dylan Patel 在 2026 年 8 月的访谈中预计，**到 2026 年底，OpenAI 和 Anthropic 各自会超过 5 GW**。这个年末预测包含租用资源，指的是它们能拿到的容量，不是当时已有的自建机房规模。[8]
 
 GW 描述的是供电规模，1 GW 等于 1000 MW。粗略换算成 GPU 卡数，大致是这样：
 
@@ -108,9 +110,9 @@ GW 描述的是供电规模，1 GW 等于 1000 MW。粗略换算成 GPU 卡数�
 | 1 GW | 约 60 万张 | 约 40 万张 |
 | 5 GW | 约 300 万张 | 约 200 万张 |
 
-*按园区总功率估算，假设预留 25% 给冷却和外部配套设施，再按 NVIDIA 整机功耗折算。[15][16]*
+*按园区总功率估算，假设预留 25% 给冷却和外部配套设施，再按 NVIDIA 整机功耗折算。[13][14]*
 
-资源集中的经济逻辑很直接：一家实验室如果能靠模型服务拿到较高收入，就可能承受更高的算力采购价，再把部分收入投回训练。[9] 产品需求稳定，提前锁定容量的动力就更足，而更大规模的采购又可能帮它拿到后续资源。
+资源集中的经济逻辑很直接：一家实验室如果能靠模型服务拿到较高收入，就可能承受更高的算力采购价，再把部分收入投回训练。[8] 产品需求稳定，提前锁定容量的动力就更足，而更大规模的采购又可能帮它拿到后续资源。
 
 于是商业化能力会影响下一轮研究资源的分配，资源充足又能支撑更多实验，形成一个可能自我强化的循环。实际效果如何，还要看收入能否持续、采购成本以及研究成果。
 
@@ -120,7 +122,7 @@ GW 描述的是供电规模，1 GW 等于 1000 MW。粗略换算成 GPU 卡数�
 
 Neolab 和 neocloud 的生意完全不同。Neocloud 把基础设施交给客户，靠客户使用资源赚钱；neolab 把资金和算力投进尚无答案的研究问题，希望做出新的能力、结构或方法。它们常由有经验的研究者创办，融资靠的可以是团队和研究方向，近期收入和产品计划未必清晰。
 
-这个叫法的边界比较模糊。Safe Superintelligence（SSI）专注于研究安全的超级智能，强调让研究不受短期商业压力干扰。[13] Sakana AI、Thinking Machines 和 Reflection AI 说明研究型公司也可以有产品；Physical Intelligence、Periodic Labs、Generalist AI 等又把范围扩展到了材料科学、世界模型和机器人。它们的共同点是研究探索在组织目标里占重要位置，并不是都没有收入或产品。[1，11:57–12:37]
+这个叫法的边界比较模糊。Safe Superintelligence（SSI）专注于研究安全的超级智能，强调让研究不受短期商业压力干扰。[12] Sakana AI、Thinking Machines 和 Reflection AI 说明研究型公司也可以有产品；Physical Intelligence、Periodic Labs、Generalist AI 等又把范围扩展到了材料科学、世界模型和机器人。它们的共同点是研究探索在组织目标里占重要位置，并不是都没有收入或产品。[1，11:57–12:37]
 
 这类融资的核心问题是：还不成熟的研究，由谁来承担？过去，大学、政府实验室或 Bell Labs 这类机构，为科学探索走向商业应用提供了组织上的支撑。现在越来越多前沿 AI 人才和资源集中在产业内部，neolab 提供了另一种可能：让还没进入成熟产品计划的方向，也有机会被持续探索。[1，12:40–13:23]
 
@@ -146,7 +148,7 @@ OpenAI 的研究代理用量图，提供了另一个观察角度。
 
 *两张研究代理使用量图，取帧时间 15:43；对应讲解区间 15:18–15:42，选帧在区间末尾之后约 1 秒，用于获取完整稳定画面。左图为中位数研究者，右图为第 90 百分位研究者。*
 
-纵轴是按 API 价格计量的每日推理用量，两张图的刻度不同。OpenAI 披露的代理能在人的指导下执行明确的研究任务，研究优先级、结果判断和后续行动仍由人来把握。[8] 用量上涨说明工具用得更多了，但科研产出和成本节省到底如何，还得看任务结果。
+纵轴是按 API 价格计量的每日推理用量，两张图的刻度不同。OpenAI 披露的代理能在人的指导下执行明确的研究任务，研究优先级、结果判断和后续行动仍由人来把握。[7] 用量上涨说明工具用得更多了，但科研产出和成本节省到底如何，还得看任务结果。
 
 工程上可以用一个更贴近结果的指标，来补充 token 账单：
 
@@ -154,7 +156,7 @@ $$
 c_{\mathrm{success}} = \frac{C_{\mathrm{model}} + C_{\mathrm{tools}} + C_{\mathrm{review}}}{N_{\mathrm{accepted}}}.
 $$
 
-$C_{\mathrm{model}}$ 是一批任务的模型费用，包含失败与重试；$C_{\mathrm{tools}}$ 是工具执行等其他费用；$C_{\mathrm{review}}$ 是按统一方式折算的人工复核成本；$N_{\mathrm{accepted}}$ 是最终通过验收的任务数。分母为零时，就报不出一个有限的“每成功任务成本”。这个定义只是把账摊到可用结果上，业务收益要另外测。
+$C_{\mathrm{model}}$ 是一批任务的模型费用，包含失败与重试；$C_{\mathrm{tools}}$ 是工具执行等其他费用；$C_{\mathrm{review}}$ 是按统一方式折算的人工复核成本；$N_{\mathrm{accepted}}$ 是最终通过验收的任务数。这个定义只是把账摊到可用结果上，业务收益要另外测。
 
 实际记录时，可以给每个任务保存完成状态、调用轮次、输入与输出 token、工具耗时、人工复核分钟数、重试次数和费用，并固定验收标准。这样才分得清，更高的并发到底是在增加有效吞吐，还是主要在增加失败结果和待审内容。
 
@@ -172,7 +174,7 @@ $C_{\mathrm{model}}$ 是一批任务的模型费用，包含失败与重试；$C
 | 用于推理的比例 | 50% | 假设 |
 | 每 GW 推理的年收入密度 | 500 亿–1000 亿美元 | 分析师估计与较乐观情景 |
 
-这组总量只是情景输入，目前还没有同口径的一手数据支撑。Dylan Patel 的访谈讨论了单位功率收入和算力集中，但全球新增容量、实验室拿到的容量、年底总量是不同的口径，不能混在一起用。[9]
+这组总量只是情景输入，目前还没有同口径的一手数据支撑。Dylan Patel 的访谈讨论了单位功率收入和算力集中，但全球新增容量、实验室拿到的容量、年底总量是不同的口径，不能混在一起用。[8]
 
 按这组输入，两家实验室用于推理的容量是：
 
@@ -200,7 +202,7 @@ $$
 
 $L$ 是这个假设下租户付出的钱，也就是供给商的租金收入；供给商的利润还要再扣掉运营、折旧和融资成本。$L$ 覆盖的是基础设施，范围和两家公司的业务营收不同，两个结果直接相减，算不出谁会亏多少。
 
-单位功率收入也没法直接从算力租金倒推。Anthropic 5 月公告披露的是 Colossus 1、超过 300 MW 与超过 22 万 GPU；SpaceX 6 月招股书披露的每月 12.5 亿美元，覆盖的则是 Colossus 和 Colossus II、约 32.5 万 GPU 及其他服务。[4][10] 两份披露范围对不上，不能拿月费直接除以 300 MW。就算范围能对上，租赁支付首先是模型公司的成本，能换来多少终端收入，还要看实际业务。
+单位功率收入也没法直接从算力租金倒推。Anthropic 5 月公告披露的是 Colossus 1、超过 300 MW 与超过 22 万 GPU；SpaceX 6 月招股书披露的每月 12.5 亿美元，覆盖的则是 Colossus 和 Colossus II、约 32.5 万 GPU 及其他服务。[3][9] 两份披露范围对不上，不能拿月费直接除以 300 MW。就算范围能对上，租赁支付首先是模型公司的成本，能换来多少终端收入，还要看实际业务。
 
 投产时间同样会改变结果。一批新增容量如果下半年才上线，当年能贡献收入的时间最多半年。**年底容量乘年收入密度，得到的年化值，不能直接当作这一年的确认收入。**
 
@@ -268,18 +270,16 @@ for name, gw, month, use, q in scenarios:
 论文用于解释推理工作负载，视频与访谈提供产业观察，官方公告用于核对技术路线和披露口径。
 
 - [1] Asianometry，2026，*Silicon Valley’s Starving for Compute*，[原视频](https://www.youtube.com/watch?v=x8QP9oXgahA)，2026-09-13。正文截图均来自该视频，已注明取帧时间和讲解区间。
-- [2] Charlie Snell、Jaehoon Lee、Kelvin Xu、Aviral Kumar，2024，*Scaling LLM Test-Time Compute Optimally can be More Effective than Scaling Model Parameters*，[arXiv:2408.03314](https://arxiv.org/abs/2408.03314)。
-- [3] Yongtong Wu 等，2026，*DualPath: Breaking the Storage Bandwidth Bottleneck in Agentic LLM Inference*，[arXiv:2602.21548](https://arxiv.org/abs/2602.21548)。
-- [4] Anthropic，2026，*Higher usage limits and a SpaceX compute deal*，[官方公告](https://www.anthropic.com/news/higher-limits-spacex)，2026-05-06。
-- [5] OpenAI / Broadcom，2026，*OpenAI and Broadcom unveil LLM-optimized inference chip*，[Jalapeño 官方介绍](https://openai.com/index/openai-broadcom-jalapeno-inference-chip/)，2026-06-24。
-- [6] TSMC，2026，*TSMC Debuts A13 Technology at 2026 North America Technology Symposium*，[官方新闻稿，第 2 页](https://pr.tsmc.com/system/files/newspdf/attachment/49337b40ff139d51d533076cf7a945b30e107e07/2026%20Tech%20Symposium%20%28E%29_Final_wmn.pdf)，2026-04-22。
-- [7] TSMC，*CoWoS*，[官方技术介绍](https://www.tsmc.com/english/dedicatedFoundry/technology/cowos)，持续更新页面。
-- [8] OpenAI，2026，*Research acceleration: The view inside OpenAI*，[研究代理指标与方法](https://openai.com/index/research-acceleration-view-inside-openai/)，2026-09-06。
-- [9] Dwarkesh Podcast，2026，*Dylan Patel – Anthropic & OpenAI will have most of the world’s compute by 2028*，[原始访谈与转写](https://www.dwarkesh.com/p/dylan-patel-3)，2026-08-25。单位功率收入与未来容量属于受访者估计。
-- [10] SpaceX，2026，*EU Prospectus*，[发行人官方招股书](https://content.spacex.com/cms-assets/FINAL_Documents%20and%20Updates/SpaceX%20-%20EU%20Prospectus%20%28Approved%20by%20Bafin%29%20-%20June%205%2C%202026.pdf)，2026-06-05，印刷页 64（PDF 第 77 页）。
-- [11] CoreWeave，*CoreWeave Cloud Platform*，[官方平台介绍](https://www.coreweave.com/platform)，持续更新页面，访问于 2026-10-04。
-- [12] Nebius，*Nebius AI Cloud*，[官方平台介绍](https://nebius.com/)，持续更新页面，访问于 2026-10-04。
-- [13] Safe Superintelligence Inc.，*Safe Superintelligence Inc.*，[官方使命说明](https://ssi.inc/)，访问于 2026-10-04。
-- [14] PyTorch，*Getting Started with Distributed Data Parallel*，[官方教程](https://docs.pytorch.org/tutorials/intermediate/ddp_tutorial.html)，尤其是梯度同步与 Skewed Processing Speeds 小节，访问于 2026-10-04。
-- [15] NVIDIA，*NVIDIA DGX H100/H200 User Guide*，[官方系统功率规格](https://docs.nvidia.com/dgx/dgxh100-user-guide/introduction-to-dgxh100.html)，访问于 2026-10-04。
-- [16] NVIDIA，*NVIDIA DGX B300 User Guide*，[官方系统功率规格](https://docs.nvidia.com/dgx/dgxb300-user-guide/introduction-to-dgxb300.html)，访问于 2026-10-04。
+- [2] Yongtong Wu 等，2026，*DualPath: Breaking the Storage Bandwidth Bottleneck in Agentic LLM Inference*，[arXiv:2602.21548](https://arxiv.org/abs/2602.21548)。
+- [3] Anthropic，2026，*Higher usage limits and a SpaceX compute deal*，[官方公告](https://www.anthropic.com/news/higher-limits-spacex)，2026-05-06。
+- [4] OpenAI / Broadcom，2026，*OpenAI and Broadcom unveil LLM-optimized inference chip*，[Jalapeño 官方介绍](https://openai.com/index/openai-broadcom-jalapeno-inference-chip/)，2026-06-24。
+- [5] TSMC，2026，*TSMC Debuts A13 Technology at 2026 North America Technology Symposium*，[官方新闻稿，第 2 页](https://pr.tsmc.com/system/files/newspdf/attachment/49337b40ff139d51d533076cf7a945b30e107e07/2026%20Tech%20Symposium%20%28E%29_Final_wmn.pdf)，2026-04-22。
+- [6] TSMC，*CoWoS*，[官方技术介绍](https://www.tsmc.com/english/dedicatedFoundry/technology/cowos)，持续更新页面。
+- [7] OpenAI，2026，*Research acceleration: The view inside OpenAI*，[研究代理指标与方法](https://openai.com/index/research-acceleration-view-inside-openai/)，2026-09-06。
+- [8] Dwarkesh Podcast，2026，*Dylan Patel – Anthropic & OpenAI will have most of the world’s compute by 2028*，[原始访谈与转写](https://www.dwarkesh.com/p/dylan-patel-3)，2026-08-25。单位功率收入与未来容量属于受访者估计。
+- [9] SpaceX，2026，*EU Prospectus*，[发行人官方招股书](https://content.spacex.com/cms-assets/FINAL_Documents%20and%20Updates/SpaceX%20-%20EU%20Prospectus%20%28Approved%20by%20Bafin%29%20-%20June%205%2C%202026.pdf)，2026-06-05，印刷页 64（PDF 第 77 页）。
+- [10] CoreWeave，*CoreWeave Cloud Platform*，[官方平台介绍](https://www.coreweave.com/platform)，持续更新页面，访问于 2026-10-04。
+- [11] Nebius，*Nebius AI Cloud*，[官方平台介绍](https://nebius.com/)，持续更新页面，访问于 2026-10-04。
+- [12] Safe Superintelligence Inc.，*Safe Superintelligence Inc.*，[官方使命说明](https://ssi.inc/)，访问于 2026-10-04。
+- [13] NVIDIA，*NVIDIA DGX H100/H200 User Guide*，[官方系统功率规格](https://docs.nvidia.com/dgx/dgxh100-user-guide/introduction-to-dgxh100.html)，访问于 2026-10-04。
+- [14] NVIDIA，*NVIDIA DGX B300 User Guide*，[官方系统功率规格](https://docs.nvidia.com/dgx/dgxb300-user-guide/introduction-to-dgxb300.html)，访问于 2026-10-04。

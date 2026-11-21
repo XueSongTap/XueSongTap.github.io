@@ -6,17 +6,15 @@ tags: LLM
 
 > 前置阅读：[稀疏注意力为什么收敛到 DSA](https://xuesongtap.github.io/2026/11/10/dsa-token-sparse.html) · [Fast-WAM：Wan 预训练怎样变成动作策略](https://xuesongtap.github.io/2026/09/30/fast-wam-wan-action-architecture.html)
 >
-> 资料核对于 2026-11-10。标「推断」的是个人理解，没有论文或实测支撑。
+> 资料核对于 2026-11-10。
 
-
-
----
+视频生成的推理成本比同参数量的 LLM 高出几个数量级，瓶颈几乎都压在 attention 上。本文先算清视频 DiT 到底慢在哪里，再梳理块稀疏与线性混合等主流稀疏方案，最后把蒸馏、缓存、量化、并行和流式生成几类加速手段拼成一张完整地图。
 
 ## 1. 视频 DiT 的 attention 为什么慢
 
 ### 1.1 超长上下文：一段视频就是 ~76k token
 
-Wan2.1 的 VAE 压缩比是 4×8×8（时间×高×宽），DiT 的 patchify 再压 1×2×2。81 帧视频的 latent 帧数是 $(81-1)/4+1=21$。两档分辨率下的序列长度：
+Wan2.1 [1] 的 VAE 压缩比是 4×8×8（时间×高×宽），DiT 的 patchify 再压 1×2×2。81 帧视频的 latent 帧数是 $(81-1)/4+1=21$。两档分辨率下的序列长度：
 
 | 分辨率 | latent | token 数 $L$ |
 |---|---|---|
@@ -33,7 +31,7 @@ $$
 \begin{aligned}
 \text{Self-Attn 核心}\;(QK^\top,\ PV) &: 4L^2d \\
 \text{Self-Attn 投影}\;(Q,K,V,O) &: 8Ld^2 \\
-\text{Cross-Attn}\;(Q,O\text{ 投影 + 文本 }K,V) &: \approx 4Ld^2 \\
+\text{Cross-Attn}\;(\text{以 }Q,O\text{ 投影为主，文本项可忽略}) &: \approx 4Ld^2 \\
 \text{FFN} &: 4Ld\,d_{\text{ffn}}
 \end{aligned}
 $$
@@ -63,7 +61,7 @@ $$
 6.5\ \text{PFLOPs} \times 50\ \text{步} \times 2\ (\text{CFG}) \approx 650\ \text{PFLOPs}
 $$
 
-按 H100 BF16 稠密算力约 990 TFLOPS、MFU 50% 粗估，单卡要 20 分钟以上（推断，量级估算）。相当于把一个 76k token 的 prefill 连续做 100 遍。
+按 H100 BF16 稠密算力约 990 TFLOPS、MFU 50% 粗估，单卡要 20 分钟以上。相当于把一个 76k token 的 prefill 连续做 100 遍。
 
 ### 1.4 为什么换个更快的 kernel 不够
 
@@ -117,7 +115,7 @@ FlashAttention 已经让 attention 变成 compute-bound，kernel 层面剩下的
 - **细分支**：只在选中的 cube 里做 token 级 attention，块布局对齐稀疏 kernel；
 - 两路输出用门控相加：$\mathbf O = \mathbf O_c \odot \mathbf G_c + \mathbf O_f \odot \mathbf G_f$，门控向量 $\mathbf G_c,\mathbf G_f$ 由输入 hidden state 经线性投影得到。
 
-默认 cube 是 4×4×4，即 tile 大小 64 个 token；top-k 是在 cube 级 attention 矩阵上按行选的。加装到 Wan2.1-1.3B 时取 $\mathcal K=32$，对应 91.2% 稀疏度，14B 用 90% 稀疏度。消融实验里，mean pooling 比 max pooling 和卷积 pooling 都好 [6]。
+默认 cube 是 4×4×4，即 tile 大小 64 个 token；top-k 是在 cube 级 attention 矩阵上按行选的。加装到 Wan2.1-1.3B 时取 $k=32$，对应 91.2% 稀疏度，14B 用 90% 稀疏度。消融实验里，mean pooling 比 max pooling 和卷积 pooling 都好 [6]。
 
 ![VSA 流程：粗分支打分并产出全局输出，TopK 索引散射成块 mask，细分支做块稀疏 attention，两路门控相加](/img/2026/11/10/video-dit-fig3-vsa-pipeline.png)
 
@@ -125,7 +123,7 @@ FlashAttention 已经让 attention 变成 compute-bound，kernel 层面剩下的
 
 **LongCat-Video [7]** 可以看作「VSA 去掉粗分支的输出」：同样把 Q/K 切成 3D block、用 block 均值打分、取 top-r，但均值只用来**路由**，不作为一路输出。报告称 attention 计算量降到 dense 的 10% 以下，并实现了 ring 版本来兼容 context parallel。
 
-**训练和推理用不同的稀疏度**：VSA 论文的稀疏适配是让 $\mathcal K$ 从 full attention 逐步降到目标值，并提到「更大的 $\mathcal K$ 能降低训练 loss，但推理更贵」，把这个取舍留给了后续工作 [6]。工程上有一种做法是反过来利用这一点：训练时用更高的稀疏度（$\mathcal K$ 更小）省算力，推理时用更低的稀疏度（$\mathcal K$ 更大）补回质量。我没查到公开论文对这种做法的系统对比，暂时算作工程经验。
+**训练和推理用不同的稀疏度**：VSA 论文的稀疏适配是让 $k$ 从 full attention 逐步降到目标值，并提到「更大的 $k$ 能降低训练 loss，但推理更贵」，把这个取舍留给了后续工作 [6]。工程上有一种做法是反过来利用这一点：训练时用更高的稀疏度（$k$ 更小）省算力，推理时用更低的稀疏度（$k$ 更大）补回质量。我没查到公开论文对这种做法的系统对比，暂时算作工程经验。
 
 ### 2.5 稀疏 + 线性 与 全线性
 
@@ -142,14 +140,14 @@ FlashAttention 已经让 attention 变成 compute-bound，kernel 层面剩下的
 
 无论哪种方案，想要真正变快，都绕不开这几条：
 
-1. **块对齐**：稀疏的粒度必须是 kernel 的 tile，比如 64 或 128 个 token，逐 token 的稀疏省不下钱；
+1. **块对齐**：稀疏的粒度必须是 kernel 的 tile，比如 64 或 128 个 token，逐 token 的稀疏换不来实际加速；
 2. **3D 重排**：token 默认按 `(t, h, w)` 光栅顺序展平，3D cube 在内存里不连续。STA 和 VSA 都需要先把 cube 重排成连续布局，算完再排回去；
 3. **形状约束**：VSA 固定 4×4×4 的 cube，要求 latent 的三个维度都能被 4 整除 [6]，分辨率选择因此受限；
 4. **和并行策略兼容**：序列切到多卡后，选块的结果跨卡，Ulysses 和 Ring 需要各自适配，LongCat 专门做了 ring block sparse [7]。
 
 ### 2.7 还没解决的问题
 
-- **对 backbone 敏感**：块稀疏在 Wan 这类单流结构（视觉 self-attn + 文本 cross-attn）上效果好，但有实践反馈在 MMDiT（SD3 [11] 提出的文本、视觉 joint attention 双流结构）上几乎没有收益。推断：joint attention 里大量是 text↔video 的交互，按视觉 3D 邻域切块的路由覆盖不到这部分。
+- **对 backbone 敏感**：块稀疏在 Wan 这类单流结构（视觉 self-attn + 文本 cross-attn）上效果好，但有实践反馈在 MMDiT（SD3 [11] 提出的文本、视觉 joint attention 双流结构）上几乎没有收益。可能的原因是 joint attention 里大量是 text↔video 的交互，按视觉 3D 邻域切块的路由覆盖不到这部分。
 - **GQA / MLA / DSA 还没进入视频**：主流开源视频 DiT 仍然是 MHA。DSA 那种 token 级稀疏需要 indexer 给每个 query 的所有 key 打分，在 76k token 的双向 attention 上，每一步都要重新打分，索引和存储开销都被放大。流式生成需要常驻的 KV cache，因此 MLA 更有吸引力；但第 2.1 节提到的 head 特化让人担心：强行压 KV head 数，可能会破坏那些「只看 sink」「只看局部」的专门化 head。
 
 ---
@@ -172,7 +170,7 @@ $$
 
 相邻去噪步的中间特征变化很小，可以直接复用：
 
-- **PAB [13]**：相邻步之间 attention 输出的差异随去噪进程呈 U 形，两头大、中间小。PAB 在中间段把 attention 输出直接广播给后续几步，并根据各类 attention 的方差给它们分配不同的广播间隔，形成金字塔结构。免训练，论文报告最多快 10.5 倍；
+- **PAB [13]**：相邻步之间 attention 输出的差异随去噪进程呈 U 形，两头大、中间小。PAB 在中间段把 attention 输出直接广播给后续几步，并根据各类 attention 的方差给它们分配不同的广播间隔，形成金字塔结构。免训练，论文结合其序列并行方案在多卡上报告了最高 10.5 倍加速；
 - **TeaCache [14]**：用经过 timestep embedding 调制的输入，估计这一步的输出会变多少；变化小于阈值就跳过整个 forward，直接复用上一步的残差。论文报告最多快 4.41 倍，VBench 只降 0.07%。
 
 缓存和少步蒸馏是**互斥**的：4 步模型每一步变化都很大，没有可以缓存的东西。
@@ -216,7 +214,7 @@ $$
 
 4 步模型实际跑 5 次 forward；1 步模型也要跑 2 次。
 
-**③ 带噪流水线：把节拍压到每 chunk 1 次 forward。** 推断（基于 Rolling Forcing 的窗口设计）：窗口里同时有 $N$ 个 chunk，噪声水平依次为 $t_1>\dots>t_N$。每做一次 forward，所有 chunk 各前进一个噪声档：最老的 chunk 变干净、出窗，它的干净 KV 在下一次 forward 时顺带写入 cache；新 chunk 以纯噪声入窗。稳态吞吐就是：
+**③ 带噪流水线：把节拍压到每 chunk 1 次 forward。** 顺着 Rolling Forcing 的窗口设计，可以把流水线理解成：窗口里同时有 $N$ 个 chunk，噪声水平依次为 $t_1>\dots>t_N$。每做一次 forward，所有 chunk 各前进一个噪声档：最老的 chunk 变干净、出窗，它的干净 KV 在下一次 forward 时顺带写入 cache；新 chunk 以纯噪声入窗。稳态吞吐就是：
 
 $$
 1\ \text{chunk}/\text{forward}
@@ -226,7 +224,7 @@ $$
 
 ![逐 chunk 串行与滚动窗口流水线的 forward 排布对比](/img/2026/11/10/video-dit-fig4-rolling-pipeline.png)
 
-**④ chunk 间的异步 context parallel。** 把不同 chunk 放到不同的卡上，每个 chunk 每算完一层就立刻把这一层的 KV 发给后面的 chunk，不等全局同步。有从业者把这种做法叫 Wave Parallel，下面是我的形式化（推断）：
+**④ chunk 间的异步 context parallel。** 把不同 chunk 放到不同的卡上，每个 chunk 每算完一层就立刻把这一层的 KV 发给后面的 chunk，不等全局同步。有从业者把这种做法叫 Wave Parallel，这里简单建个模：
 
 chunk $i$ 单层 forward 的耗时记为 $\tau_i$。chunk $i$ 的上下文包含它之前的所有 chunk，越新的 chunk 上下文越长，所以 $\tau_i \le \tau_{i+1}$。chunk $i+1$ 算第 $l$ 层时，需要 chunk $i$ 第 $l$ 层的 KV。设两者的启动时间分别是 $S_i$、$S_{i+1}$，单层 KV 的传输时间是 $c$，不用等待的条件是：
 
@@ -242,7 +240,7 @@ $$
 
 也就是说，后一个 chunk 只要比前一个晚启动「一层计算 + 一次传输」的时间，之后每层的 KV 都会提前到达，通信完全被计算盖住。模型这边的前提是依赖图里没有反向边：旧 chunk 不能读新 chunk 的任何东西。
 
-这个方案和 Ulysses / USP 是正交的：USP 在 chunk **内部**切序列，异步 CP 在 chunk **之间**做流水，可以叠加使用。据从业者反馈，小模型上能跑到 150 fps，远超实时需要的 16 fps；但到 14B 附近通信开始藏不住。推断原因：大模型要切 TP，单卡上的 $\tau$ 被摊薄了，而 KV 传输量没有同比例减少，$c/\tau$ 变大。这也是大模型流式最终要上 NVL72 这类大 scale-up 域的原因：NVLink 带宽把 $c$ 压下去。
+这个方案和 Ulysses / USP 是正交的：USP 在 chunk **内部**切序列，异步 CP 在 chunk **之间**做流水，可以叠加使用。据从业者反馈，小模型上能跑到 150 fps，远超实时需要的 16 fps；但到 14B 附近通信开始藏不住。原因大概是大模型要切 TP，单卡上的 $\tau$ 被摊薄了，而 KV 传输量没有同比例减少，$c/\tau$ 变大。这也是大模型流式最终要上 NVL72 这类大 scale-up 域的原因：NVLink 带宽把 $c$ 压下去。
 
 **⑤ 流式场景的硬约束。**
 
@@ -257,6 +255,7 @@ $$
 | 少步蒸馏 | | — | ❌ 步数少了，没东西可缓存 | ✅ | ✅ | ✅ 流式的前提 |
 | 跨步缓存 | | | — | ✅ | ✅ | ❌ |
 | 量化 | | | | — | ✅ | ✅ |
+| 序列并行 | | | | | — | ✅（USP 切 chunk 内，异步 CP 切 chunk 间） |
 
 实际部署里最常见的组合是：**4 步蒸馏 + 块稀疏 + FP8 / SageAttention + Ulysses**。做流式的话，再把双向模型换成因果的 chunk 自回归生成器。
 

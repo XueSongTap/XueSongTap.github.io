@@ -78,9 +78,11 @@ causal 或滑动窗口遮挡、key padding、KV 长度为 0、稀疏注意力的
 | 实现 | 分片内部 | 全遮挡行的最终输出 | `seqlen_k == 0` |
 | --- | --- | --- | --- |
 | FA-2（`csrc/`） | `-inf` | **`+inf`** | `+inf` |
-| FlashMLA 解码 | `-inf` | **`+inf`** | 未单独核对 |
+| FlashMLA 解码 | `-inf` | **`+inf`** | — |
 | FA-3（`hopper/`） | `-inf` | `-inf` | **`+inf`** |
 | FA-4（CuTe，`flash_attn/cute`） | `-inf` | `-inf`（有 learnable sink 时为 sink 值）[23] | `-inf`（同左） |
+
+注：FlashMLA 解码的 `seqlen_k == 0` 分支未单独核对。
 
 FA-2 的 $+\infty$ 来自这一行：[3]
 
@@ -116,7 +118,7 @@ assert torch.isneginf(lse).all()
 
 ## 2. 代价：到处都要加判断
 
-下面只列读源码时实际看到的位置，不是完整统计。
+以下是源码中几个有代表性的位置：
 
 ### 2.1 在两种约定之间转换
 
@@ -129,7 +131,7 @@ assert torch.isneginf(lse).all()
 | FlashMLA 测试 | `ref.py` 两处，另有两个测试文件各转一次[9] |
 | Hopper 空 KV 分支 | 常规路径是 `-inf`，这里填 `+inf`[10] |
 
-FlashMLA 的 `attn_sink` 分支最能说明问题，注释里的前提条件就写了一半：
+FlashMLA 的 `attn_sink` 分支最能说明这种双约定有多绕——主分支依赖“分片 `local_lse` 永远不会是 `+inf`”这一隐藏前提，`else` 分支又要专门把 `attn_sink == -INFINITY` 再映射回 `+INFINITY`：
 
 ```cpp
 if (global_lse != INFINITY) {
@@ -259,6 +261,8 @@ CuTe 路径沿用了同样的设计：softmax 收尾写 $-\infty$，combine 用 
 
 - **旧路径和部分分支仍是 `+inf`。** FA-2 的 `csrc/` 和 FlashMLA 的最终输出没有变，Hopper 的 `seqlen_k == 0` 分支也还是 $+\infty$。CuTe 在这个分支填的是 $-\infty$，来自 2026-04 修复空 KV 崩溃的提交。[3][4][10][20]
 - **OOB 行仍然用 `+inf`。** Hopper 和 CuTe 的反向都给 OOB 行填 $+\infty$。[18][21] 这些行的分数是 0 而不是 $-\infty$，分母换成 0 会得到全 1 的概率，这里 $+\infty$ 仍是必要的，不过它只在内部使用，不对外暴露。
+
+归根结底，FA-2 的 `+inf` 是把一个内部避开 NaN 的数值技巧泄露到了对外接口里。FA-3 和 CuTe 把“当分母”和“做累加”拆开后，外部接口才重新回到数学定义；但在旧路径和各后端彻底统一之前，跨后端合并 LSE 依然绕不开那层防御。
 
 
 ## 参考

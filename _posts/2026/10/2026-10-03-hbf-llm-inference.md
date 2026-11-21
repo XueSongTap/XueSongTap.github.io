@@ -149,7 +149,7 @@ KV 在 attention 里被反复读，这是考虑 HBF 的出发点。但热数据�
 
 这么看，HBF 给推理提供了两条可以探索的路：一是给只读权重，尤其是 MoE 的完整专家集合，提供更大的存放空间；二是让值得复用的 KV 离开 HBM 后还能继续留着。前者的关键是按需供数，后者的关键是缓存命中和保存成本。
 
-## One More thing
+## 5. 和 Intel 傲腾的对照
 
 说到在 HBM 和 SSD 之间加一层，很容易想到 Intel 傲腾。它用 3D XPoint 做过低延迟 SSD 和 CPU 持久内存，最后退出了市场。但傲腾当年的需求其实很明确：扩大内存容量、改善存储访问延迟、缩短内存数据库的恢复时间。Intel 的产品资料里就有 SAP HANA 减少数据重载时间的案例，Memory Mode 也提供了一条不怎么改应用就能扩容的路径。[10]
 
@@ -190,5 +190,3 @@ KV 在 attention 里被反复读，这是考虑 HBF 的出发点。但热数据�
 [11] Micron，[*Micron Updates Data Center Portfolio Strategy to Address Growing Opportunity for Memory and Storage Hierarchy Innovation*](https://investors.micron.com/news/press-release/2021/Micron-Updates-Data-Center-Portfolio-Strategy-to-Address-Growing-Opportunity-for-Memory-and-Storage-Hierarchy-Innovation-03-16-2021/default.aspx)，2021-03-16。停止 3D XPoint 开发的市场验证与投入判断。
 
 [12] Intel，[*Intel Reports Second-Quarter 2022 Financial Results*](https://www.intc.com/news-events/press-releases/detail/1563/intel-reports-second-quarter-2022-financial-results)，2022-07-28。Optane 业务收缩。
-
-[13] SK hynix，[*SK hynix Announces 2Q26 Financial Results*](https://news.skhynix.com/en/q2-2026-business-results/)，2026-07-29。AI 基础设施带动的内存需求与供给情况；所述供需判断针对其内存市场整体。

@@ -6,7 +6,7 @@ tags: LLM
 
 > 前置阅读：[FlashAttention：IO 感知的精确 Attention 计算](https://xuesongtap.github.io/2026/03/22/flash-attention.html) · [Blackwell TMEM 与 tcgen05 MMA 深度解析](https://xuesongtap.github.io/2026/05/19/blackwell-tmem-tcgen05-mma.html)
 >
-> 资料核对于 2026-11-10，对应 PTX ISA 9.5、FlashMLA 提交 `395cb3a`。标「推断」的是个人理解，文档和代码里没有直接写。
+> 资料核对于 2026-11-10，对应 PTX ISA 9.5、FlashMLA 提交 `395cb3a`。
 
 2025 年 4 月，FlashMLA 有一个只改了几行的提交，标题是 *Fix synchronization issues*。[1] 核心改动是把一个 `__ldg` 换成了普通的指针解引用：
 
@@ -23,14 +23,14 @@ tags: LLM
 
 源码里，读操作明明写在同步之后。可编译出来的机器码里，它被挪到了同步前面，于是读到了还没写好的数据。
 
-这不是编译器"写错了"。
+这不是编译器“写错了”。
 
 按 PTX 的规定，`__ldg` 这条读**根本不受内存模型约束**，挪到哪里都合法。
 
 
 ## 0. 先验理解：程序顺序 ≠ 可见顺序
 
-写 CUDA 时很容易默认"代码怎么写，机器就怎么执行；先写的数据，后面一定读得到"。实际上，有三个环节会打破这个直觉：
+写 CUDA 时很容易默认“代码怎么写，机器就怎么执行；先写的数据，后面一定读得到”。实际上，有三个环节会打破这个直觉：
 
 | 环节 | 它可能做什么 | 用什么约束它 |
 |---|---|---|
@@ -48,7 +48,7 @@ tags: LLM
 
 ### 1.1 PTX 怎么说
 
-`__ldg(ptr)` 编译成 PTX 的 `ld.global.nc`，SASS 里显示为 `LDG.E...CONSTANT`。PTX 对它的描述是"从全局内存读，并可选地缓存在 non-coherent 的只读缓存里"。[2]
+`__ldg(ptr)` 编译成 PTX 的 `ld.global.nc`，SASS 里显示为 `LDG.E...CONSTANT`。PTX 对它的描述是“从全局内存读，并可选地缓存在 non-coherent 的只读缓存里”。[2]
 
 关键的一句在内存模型那一章的开头：[3]
 
@@ -56,7 +56,7 @@ tags: LLM
 
 也就是说，**`ld.global.nc` 不参与 PTX 内存模型**。
 
-release / acquire、fence、barrier 建立的任何顺序，都不约束它。编译器可以认为它读的是一块"在 kernel 运行期间不会变"的数据，于是早读晚读都一样，可以随意调度。
+release / acquire、fence、barrier 建立的任何顺序，都不约束它。编译器可以认为它读的是一块“在 kernel 运行期间不会变”的数据，于是早读晚读都一样，可以随意调度。
 
 PTX 9.4 新增了一个语义更明确的写法 `ld.proxy::readonly`，把这个前提直接写进了规范：[2]
 
@@ -77,7 +77,7 @@ PDL（Programmatic Dependent Launch）允许后一个 kernel（secondary / depen
 
   > causes the executing thread to wait until all prerequisite grids in flight have completed and all the memory operations from the prerequisite grids are performed and made visible to the current grid.
 
-CUDA Programming Guide 说得更直白：secondary 的线程块"可能在 primary 写的数据可见之前就启动"；如果 primary 不调用 trigger，则在它所有线程块退出后隐式触发。[5]
+CUDA Programming Guide 说得更直白：secondary 的线程块“可能在 primary 写的数据可见之前就启动”；如果 primary 不调用 trigger，则在它所有线程块退出后隐式触发。[5]
 
 由此得出两条规矩：
 
@@ -88,16 +88,14 @@ CUDA Programming Guide 说得更直白：secondary 的线程块"可能在 primar
 
 把 1.1 和 1.2 放在一起：
 
-- 开了 PDL，dependent **运行期间** primary 可能还在写，`.nc` 的"生命周期内只读"前提不成立了；
+- 开了 PDL，dependent **运行期间** primary 可能还在写，`.nc` 的“生命周期内只读”前提不成立了；
 - 但 `.nc` 不在内存模型里，`griddepcontrol.wait` 约束不了它，ptxas 照样可以把它提前到 wait 前面。
 
 FlashMLA 当时的情况正是这样：
 
 ![PDL 与 .nc 的冲突：.nc load 被提前到 wait 之前](/img/2026/11/10/ptx-fig1-pdl-nc.png)
 
-图中蓝色虚线圆是源码里 load 的位置，在 wait 之后；
-
-红点是 ptxas 实际排出来的位置，在 wait 之前。这时 primary 还在写 metadata，读到的就是旧值。
+图中蓝色虚线圆是源码里 load 的位置，在 wait 之后；红点是 ptxas 实际排出来的位置，在 wait 之前。这时 primary 还在写 metadata，读到的就是旧值。
 
 
 
@@ -120,9 +118,7 @@ KU_LDG_256(params.tile_scheduler_metadata_ptr + partition_idx, &sched_meta,
            ".nc", "no_allocate", "evict_normal", "256B");   // 显式选择 .nc
 ```
 
-它不做 dependent，也就没有"不安全区"，可以放心用 `.nc`。
-
-它在结尾仍然调用 `cudaTriggerProgrammaticLaunchCompletion()`，让 combine 提前上 SM。[11]
+它不做 dependent，也就没有“不安全区”，可以放心用 `.nc`。它在结尾仍然调用 `cudaTriggerProgrammaticLaunchCompletion()`，让 combine 提前上 SM。[11]
 
 combine kernel：[12]
 
@@ -133,7 +129,7 @@ datas[i] = *(float4*)(oaccum_ptr + lane_idx*4 + i*128); // NOTE We don't use __l
 
 一句话总结：**跑得重的 MLA kernel 放弃 PDL、保留 `.nc`；很短的 combine 保留 PDL，primary 写的数据在 wait 之后用普通 load 读。**
 
-**推断**：combine 在 wait 之前用 `__ldg` 读 `num_splits` 是安全的，但这依赖"MLA kernel 不是 PDL dependent"。如果以后给 MLA kernel 开启 PDL，这里也要一起改。
+顺带一提，图中 combine 之所以能在 wait 之前用 `__ldg` 读第一个 kernel 写的 `num_splits`，前提正是“MLA kernel 不是 PDL dependent”——kernel ① 在 ② 开始前就已经彻底结束。如果以后给 MLA kernel 开启 PDL，这里也要一起改。
 
 ## 3. 第二层：模型内部的顺序——release / acquire、scope、mbarrier
 
@@ -141,10 +137,10 @@ datas[i] = *(float4*)(oaccum_ptr + lane_idx*4 + i*128); // NOTE We don't use __l
 
 ### 3.1 strength：weak / relaxed / acquire / release
 
-PTX 的 `ld` / `st` 默认是 `.weak`，没有任何同步效果，"只有通过其他手段建立同步后，它的效果才对其他线程可见"。[2] 要建立线程间的顺序，需要以下几种手段之一：
+PTX 的 `ld` / `st` 默认是 `.weak`，没有任何同步效果，“只有通过其他手段建立同步后，它的效果才对其他线程可见”。[2] 要建立线程间的顺序，需要以下几种手段之一：
 
-- **release 写 + acquire 读**：`st.release` / `ld.acquire`、`atom.release` 等。读到 release 写入的值之后，release 之前的所有写，对 acquire 之后的读都可见
-- **fence**：`fence.acq_rel` 是"轻量级 fence，对大多数程序已经足够"，省略 `.sem` 时默认就是它；`fence.sc` 更慢，能恢复顺序一致性。[13] 在 sm_70 及以后，`membar` 就是 `fence.sc` 的同义词
+- **release 写 + acquire 读**：`st.release` / `ld.acquire`、`atom.release` 等。读到 release 写入的值之后，release 之前的所有写，对 acquire 之后的读都可见。
+- **fence**：`fence.acq_rel` 是“轻量级 fence，对大多数程序已经足够”，省略 `.sem` 时默认就是它；`fence.sc` 更慢，能恢复顺序一致性。[13] 在 sm_70 及以后，`membar` 就是 `fence.sc` 的同义词。
 
 三种常见写法对比如下（③ 会在 3.3 节用到）：
 
@@ -162,15 +158,15 @@ warp 不是一个 scope。scope 选小了，同步对需要的线程不生效；
 
 Hopper 之后的 kernel 大量使用 `mbarrier`（shared memory 里的一个计数器）做生产者-消费者同步。它的默认语义是：[15][16]
 
-- `mbarrier.arrive`："If the `.sem` qualifier is absent, `.release` is assumed by default."，scope 默认 `.cta`；
+- `mbarrier.arrive`：省略 `.sem` 时默认是 `.release`，scope 默认 `.cta`；
 - `mbarrier.test_wait` / `try_wait`：默认 `.acquire`，scope 默认 `.cta`；
-- 两者都可以显式写 `.relaxed`，此时"不提供任何内存顺序语义和可见性保证"。
+- 两者都可以显式写 `.relaxed`，此时不提供任何内存顺序语义和可见性保证。
 
 所以默认的 arrive / wait 构成一对 release / acquire：生产者在 arrive 之前写的数据，消费者 wait 成功后就能看到。前提是**这些读写都走 generic proxy**。一旦消费者不是普通 `ld`，而是 TMA 或 Tensor Core，mbarrier 就不够了，这就是下一层的问题。
 
 如果为了性能用 `.relaxed`，那么 mbarrier 只剩执行顺序，内存顺序要自己用 fence 补上，也就是 3.1 节图中的写法 ③。
 
-mbarrier 本身怎么工作，可以看它的状态。PTX 规定，一个 mbarrier 记录当前 phase、本 phase 还差几次 arrive（pending arrival count）、还差多少异步传输（tx-count）；两个计数都归零时，当前 phase 完成，pending 自动重置为初始化时的数，进入下一个 phase。[28] 以"TMA 搬一块数据"为例：
+mbarrier 本身怎么工作，可以看它的状态。PTX 规定，一个 mbarrier 记录当前 phase、本 phase 还差几次 arrive（pending arrival count）、还差多少异步传输（tx-count）；两个计数都归零时，当前 phase 完成，pending 自动重置为初始化时的数，进入下一个 phase。[28] 以“TMA 搬一块数据”为例：
 
 ![mbarrier 的一个 phase：arrive、TMA complete_tx 与 phase 翻转](/img/2026/11/10/ptx-fig7-mbarrier-phase.png)
 
@@ -212,7 +208,7 @@ PTX 的定义：[17]
 
 也就是说：
 
-- **async 写 → generic 读**：async 操作完成时自带 proxy fence。等 mbarrier 或 wait_group 观察到它完成之后，普通 `ld` 就能读到结果，不用额外加 fence。
+- **async 写 → generic 读**：async 操作完成时自带 proxy fence。等 mbarrier（如 TMA load）或 `wgmma.wait_group` 观察到它完成之后，普通 `ld` 就能读到结果，不用额外加 fence。
 - **generic 写 → async 读**：**没有**隐式 fence，必须显式写 `fence.proxy.async`。
 
 几个常见组合：
@@ -231,7 +227,7 @@ PTX 的定义：[17]
 
 > Bi-directional proxy fences do not directly synchronize with other fences in the sense that fences with `.release` or `.acquire` semantics do. Instead, bi-directional proxy fences take effect within a single thread and therefore do not have a `.scope` qualifier.
 
-它只在**本线程内**生效，不负责跨线程同步。所以正确的组合是"proxy fence 管跨 proxy，barrier 管跨线程"：由**写数据的线程**在写完之后、到达 barrier 之前执行 fence。以 `cp.async` 喂 `wgmma` 为例：
+它只在**本线程内**生效，不负责跨线程同步。所以正确的组合是“proxy fence 管跨 proxy，barrier 管跨线程”：由**写数据的线程**在写完之后、到达 barrier 之前执行 fence。以 `cp.async` 喂 `wgmma` 为例：
 
 ```
 cp.async (LDGSTS)          // generic 写 smem
@@ -244,7 +240,7 @@ wgmma.mma_async / tcgen05.mma   // async 读 smem
 
 `wait_group` 只说明数据已经到了 shared memory，不提供跨 proxy 的顺序。少了 fence，Tensor Core 有可能读到旧数据。
 
-换成 FlashMLA 里"softmax 结果写 smem，交给 Tensor Core 做 P·V"的场景（见第 5 节），两种顺序各管一段：
+换成 FlashMLA 里“softmax 结果写 smem，交给 Tensor Core 做 P·V”的场景（见第 5 节），两种顺序各管一段：
 
 ![proxy fence 与 mbarrier 的分工](/img/2026/11/10/ptx-fig3-proxy-fence.png)
 
@@ -307,7 +303,7 @@ rescale_O<...>(scale_for_old);
 ku::tcgen05_before_thread_sync();
 ```
 
-PTX 对这对 fence 的描述是：它们和执行顺序指令（barrier 等）组合，为 tcgen05 指令提供跨线程的顺序；同时也是"代码移动屏障"，tcgen05 指令不能被提升越过它们。[27] 这和第 1 节的问题是同一类：**同步点要阻止编译器把特定指令挪过去，必须有语义上的约束，不能只靠源码顺序。**
+PTX 对这对 fence 的描述是：它们和执行顺序指令（barrier 等）组合，为 tcgen05 指令提供跨线程的顺序；同时也是“代码移动屏障”，tcgen05 指令不能被提升越过它们。[27] 这和第 1 节的问题是同一类：**同步点要阻止编译器把特定指令挪过去，必须有语义上的约束，不能只靠源码顺序。**
 
 ## 参考
 

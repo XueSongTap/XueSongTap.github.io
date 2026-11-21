@@ -8,7 +8,7 @@ tags: LLM GPU CUDA DeepGEMM
 >
 > 源码核对于 2026-11-10，对应 DeepGEMM 提交 `5081f85`（2026-10-20）
 
-前阵子 TileLang 群里有人问：为什么没人给 DeepGEMM 贡献 multicast 代码？接着话题转到了 peer semaphore。有群友说他们的硬件就是把信号写进 peer 的 semaphore 寄存器，对方要么 WFI（等中断）要么轮询。另一位接话说，真正难的是 memory model：必须先写完数据才能写信号量。
+前阵子 TileLang 群里有人问：为什么没人给 DeepGEMM 贡献 multicast 代码？接着话题转到了 peer semaphore。有群友说某款非 GPU 芯片就是把信号写进 peer 的 semaphore 寄存器，对方要么 WFI（等中断）要么轮询。另一位接话说，真正难的是 memory model：必须先写完数据才能写信号量。
 
 翻了一遍 DeepGEMM 源码，第一个问题的前提并不成立：DeepGEMM 早就有 multicast，SM90 和 SM100 都有，只是 cluster 大小固定为 2。所以该问的是另一个问题：**为什么只做到 2？**
 
@@ -93,8 +93,8 @@ m-grouped contiguous 布局还要额外检查两个 M 块是否属于同一个 e
 ### 3.3 更大的 cluster 换来的不多
 
 - cluster 越大，同时被调度的 CTA 越多，GPC 内放不下时会降低 occupancy，尾部 wave 也更难填满；
-- SM100 上，2SM UMMA 已经消化了一部分复用；再叠加 multicast 去做 2×2 的 CGA，需要同时改调度器、屏障计数和 TMEM 分配；
-- 群里有人提到，2×2 CGA 的 multicast 能进一步减轻 L2 的功耗压力，这是更大 cluster 的主要收益。但在 DeepGEMM 已经接近算力上限的形状上，这部分收益未必能覆盖调度上的损失。
+- SM100 上，2SM UMMA 已经消化了一部分复用；再叠加 multicast 去做 2×2 的 cluster（CGA），需要同时改调度器、屏障计数和 TMEM 分配；
+- 群里有人提到，2×2 cluster 的 multicast 能进一步减轻 L2 的功耗压力，这是更大 cluster 的主要收益。但在 DeepGEMM 已经接近算力上限的形状上，这部分收益未必能覆盖调度上的损失。
 
 另外，消费级的 RTX 5090（SM120）没有 2SM UMMA，大 cluster 在那里本来就没有意义。
 
@@ -146,10 +146,10 @@ grid_sync<kNumSMs, kGridSyncIndex>(workspace, sm_idx, thread_idx, sync_scope);
 
 1. **数据先于信号。** release 语义保证：本线程在它之前的写，对任何 acquire 到这个值的线程都可见。grid sync 内部用的是 `atom.release.gpu` 和 `ld.acquire.gpu`，先把其他 SM 的写汇总到 SM 0 的因果链上，SM 0 再用 `.sys` 范围的 release 发出去。
 2. **scope 要够大。** `.gpu` 只保证同一张卡内的顺序，跨 NVLink 必须用 `.sys`。
-3. **等待方用轮询。** 对应群里说的 pull。GPU 上没有 WFI 可用，`wait_until` 自旋并带 60 秒超时打印，方便定位死锁。
+3. **等待方用轮询。** 对应群里说的 poll。GPU 上没有 WFI 可用，`wait_until` 自旋并带 60 秒超时打印，方便定位死锁。
 4. **信号要能复用。** 计数器的低 2 位保存 phase 和 sign，两块信号区交替使用，每轮在 +1 计到 kNumRanks 与 −1 减回 0 之间切换，不需要每次清零。
 
-为什么不能只用 `volatile`？`volatile` 只阻止编译器删掉或合并访存，不约束硬件的可见顺序。弱内存模型下，flag 的写可能先于数据到达对端。只要漏掉一次 release，对端就可能读到旧数据，而且这种错误很难稳定复现。
+为什么不能只用 `volatile`？`volatile` 只阻止编译器删掉或合并访存，不约束硬件的可见顺序。弱内存模型下，flag 的写可能先于数据到达对端。只要漏掉一次 release，对端就可能读到旧数据，而且这种错误很难稳定复现（PTX 内存模型的细节另见 [PTX 内存一致性]({% post_url 2026/11/2026-11-10-ptx-memory-consistency %})）。
 
 群友提到的“peer semaphore 寄存器 + WFI”是另一种设计：信号进专用寄存器，等待方睡眠等中断，省电但唤醒延迟更高。GPU 上做这种同步，目前还是靠全局内存里的 flag 和 acquire/release，NVLink 上没有 mbarrier 那样硬件记账的原语。
 
@@ -165,18 +165,18 @@ DeepGEMM 的 multicast 停在 2，原因在调度器：`block_idx ^ 1` 的配对
 
 ## 参考
 
-[1] DeepGEMM `deep_gemm/include/deep_gemm/common/tma_copy.cuh`，`copy_nd` 的 SM90 / SM100 分支
+[1] DeepGEMM `deep_gemm/include/deep_gemm/common/tma_copy.cuh`，`copy_nd` 的 SM90 / SM100 分支. <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/deep_gemm/include/deep_gemm/common/tma_copy.cuh>
 
-[2] DeepGEMM `deep_gemm/include/deep_gemm/impls/sm100_bf16_gemm.cuh`，L56–L71
+[2] DeepGEMM `deep_gemm/include/deep_gemm/impls/sm100_bf16_gemm.cuh`，L56–L71. <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/deep_gemm/include/deep_gemm/impls/sm100_bf16_gemm.cuh#L56-L71>
 
-[3] DeepGEMM `csrc/jit_kernels/heuristics/sm90.hpp`，L62–L73、L234
+[3] DeepGEMM `csrc/jit_kernels/heuristics/sm90.hpp`，L62–L73、L234. <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/csrc/jit_kernels/heuristics/sm90.hpp#L62-L73>
 
-[4] DeepGEMM `csrc/jit_kernels/heuristics/sm100.hpp`，L34–L45、L105–L118、L281
+[4] DeepGEMM `csrc/jit_kernels/heuristics/sm100.hpp`，L34–L45、L105–L118、L281. <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/csrc/jit_kernels/heuristics/sm100.hpp#L34-L45>
 
-[5] DeepGEMM `deep_gemm/include/deep_gemm/scheduler/gemm.cuh`，`get_swizzled_block_idx`、`get_next_block`、`is_tma_multicast_valid`
+[5] DeepGEMM `deep_gemm/include/deep_gemm/scheduler/gemm.cuh`，`get_swizzled_block_idx`、`get_next_block`、`is_tma_multicast_valid`. <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/deep_gemm/include/deep_gemm/scheduler/gemm.cuh>
 
-[6] DeepGEMM `deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh`，L116、L161–L166、L238–L245
+[6] DeepGEMM `deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh`，L116、L161–L166、L238–L245. <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh#L161-L166>
 
-[7] DeepGEMM `deep_gemm/include/deep_gemm/comm/barrier.cuh`，`grid_sync`、`nvlink_barrier`
+[7] DeepGEMM `deep_gemm/include/deep_gemm/comm/barrier.cuh`，`grid_sync`、`nvlink_barrier`. <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/deep_gemm/include/deep_gemm/comm/barrier.cuh>
 
-[8] DeepGEMM `deep_gemm/include/deep_gemm/ptx/ld_st.cuh`；NVIDIA PTX ISA，Memory Consistency Model 一节
+[8] DeepGEMM `deep_gemm/include/deep_gemm/ptx/ld_st.cuh` <https://github.com/deepseek-ai/DeepGEMM/blob/5081f8513af57e61696de4f4f04b0e707ffb503e/deep_gemm/include/deep_gemm/ptx/ld_st.cuh>；NVIDIA PTX ISA，Memory Consistency Model 一节 <https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#memory-consistency-model>

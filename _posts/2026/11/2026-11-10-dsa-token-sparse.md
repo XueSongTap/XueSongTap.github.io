@@ -11,26 +11,15 @@ last_modified_at: "2026-11-10"
 
 2025 年 2 月，两篇块级稀疏注意力的论文几乎同时发布：DeepSeek 的 NSA 和月之暗面的 MoBA。[2][3]
 
-
-NSA 专门解释了为什么要按连续的块来选：现代 GPU 读连续块的吞吐明显高于按索引随机读，按块计算也才能把 Tensor Core 用满。这也是当时的普遍看法，后来的综述总结得很直接：token 级的动态选择带来不规则访存，严重拖累 GPU 吞吐，于是块级稀疏成了主流。[14]
-
-
-选择的块和 FlashAttention 式的 tile 正好对齐，块级看起来是更优雅的答案。
+NSA 专门解释了为什么要按连续的块来选：现代 GPU 读连续块的吞吐明显高于按索引随机读，按块计算也才能把 Tensor Core 用满。这也是当时的普遍看法，后来的综述总结得很直接：token 级的动态选择带来不规则访存，严重拖累 GPU 吞吐，于是块级稀疏成了主流。[14] 选择的块和 FlashAttention 式的 tile 正好对齐，块级看起来是更优雅的答案。
 
 不到一年，风向变了。DeepSeek-V3.2 的 DSA（DeepSeek Sparse Attention）为每个 query 挑出 2048 个互不相邻的 token，[1] GLM-5 把 DSA 接进了 744B 的模型，[4] Kimi K3.1 Pro 也给全部 24 个全注意力层加上了 DSA，配置里同样是 `index_topk: 2048`。[5][6]
 
-提出块级方案的两家，后来都没有继续用自己的方案。
-
-硬件没有变，为什么是 DSA？
-
+提出块级方案的两家，后来都没有继续用自己的方案。硬件没有变，为什么是 DSA？
 
 ## 1. 同一个问题，两种分工
 
-三种方案要解决的是同一件事：
-
-一个 query 不必看全部历史，但得先知道该看哪里。
-
-所以它们都是“粗扫全部历史，再精读少量 token”，差别在粗路径的做法和精读的单位。
+三种方案要解决的是同一件事：一个 query 不必看全部历史，但得先知道该看哪里。所以它们都是“粗扫全部历史，再精读少量 token”，差别在粗路径的做法和精读的单位。
 
 MoBA 最直接。上下文切成块，query 和每块 key 的平均值做内积，按分数选 top-k 块，然后在选中的块内做普通注意力。[3]
 
@@ -92,7 +81,7 @@ $$
 
 单价不到主注意力的 3%。这个 3% 后面还会用到。
 
-## 3. Reason1: 能接到现有模型上
+## 3. 原因一：能直接接到现有模型上
 
 我认为这是最关键的一条。
 
@@ -102,21 +91,15 @@ indexer 的输入从计算图上摘下来，它只由 KL 训练，主模型只�
 
 这个流程的价值在于：已经训好的稠密模型本身就是老师。V3.2 从 V3.1-Terminus 续训，warm-up 只有 1000 步，稀疏阶段用了 943.7B tokens。[1] GLM-5 的稀疏适配阶段只用了 20B tokens，长上下文指标就接近原来的 MLA 模型，四项 128K 测试是 100.0、97.0、86.0、63.0，MLA 是 100.0、95.5、79.7、66.3。[4]
 
-更让人意外的是这个模块有多小。V3.2 权重里，每层 indexer 只有三个投影：`wq_b` 是 $8192\times 1536$，`wk` 是 $128\times 7168$，`weights_proj` 是 $64\times 7168$。全部 62 层加起来约 8.66 亿参数，而权重文件总共约 1.37 TB，按 BF16 折算约 6850 亿参数，indexer 只占千分之一点三左右。[17]
+更让人意外的是这个模块有多小。V3.2 权重里，每层 indexer 只有三个投影：`wq_b` 是 $8192\times 1536$，`wk` 是 $128\times 7168$，`weights_proj` 是 $64\times 7168$。全部 62 层加起来约 8.66 亿参数，在总计约 6850 亿参数的模型里只占千分之一点三左右。[16]
 
-这么小的模块学得够好吗？GLM-5 做过一个很说明问题的实验：在 GLM-4.7-Flash 上只跑 warm-up，主模型权重完全冻结，只训练 indexer。RULER 在 64K 以内最多只掉 2.87 分，128K 从 79.21 掉到 71.35。再联合训练 150B tokens，128K 回到 78.86，只差 0.35 分。[4]
+这么小的模块学得够好吗？GLM-5 做过一个很说明问题的实验：在 GLM-4.7-Flash 上只跑 warm-up，主模型权重完全冻结，只训练 indexer。RULER 在 64K 以内最多只掉 2.87 分，128K 从 79.21 掉到 71.35。再联合训练 150B tokens，128K 回到 78.86，只差 0.35 分。[4] 也就是说，判断“该看哪里”需要的信息量，比当时大家以为的要少得多，用不着压缩分支那样一整条真实的注意力路径。
 
-
-也就是说，判断“该看哪里”需要的信息量，比当时大家以为的要少得多，用不着压缩分支那样一整条真实的注意力路径。
-
-K3.1 Pro 是更极端的例子。Kimi K3 是 69 层 KDA 线性注意力加 24 层 MLA 的混合结构，K3.1 Pro 保持这个布局不动，只给那 24 层加 indexer。[5][6]
-
-
-DSA 在这里就是一个可以局部插入的模块。
+K3.1 Pro 是更极端的例子。Kimi K3 是 69 层 KDA 线性注意力加 24 层 MLA 的混合结构，K3.1 Pro 保持这个布局不动，只给那 24 层加 indexer。[5][6] DSA 在这里就是一个可以局部插入的模块。
 
 NSA 很难这样接入。压缩 MLP 要学习，压缩分支的 KV 要单独缓存，gate 要和主干一起训练，它的名字里就写着 native trainable。论文的做法也是带着这个结构完成 270B tokens 的预训练。[2] NSA 自己的实验结果并不差，只是对一个已经花掉大量算力的模型来说，这是一个重得多的决定。
 
-## 4. Reason2：选得更细，质量风险小
+## 4. 原因二：选得更细，质量风险小
 
 块级方法有一个结构性的问题：选择单位比需要的信息大。
 
@@ -124,7 +107,7 @@ NSA 的块分数来自压缩 key，32 个 token 先被压成一个向量，块�
 
 对模型厂来说，“接近无损”可能比“更省”更重要。GLM-5 比较过其他省算力的方案：把一半的层换成搜索出的滑窗模式，RULER 128K 掉 5.69 分；换成线性的 SimpleGDN，RepoQA 128K 掉 7.33 分。[4] 这组对比里没有 NSA，但能说明团队在意什么：能不能全层替换，并且不掉长上下文能力。
 
-## 5. Reason3：随机读取的瓶颈，硬件在改善
+## 5. 原因三：随机读取的瓶颈，硬件在改善
 
 NSA 的核心论据是随机读慢。这一点并没有错，变化的是处理方式。
 
@@ -155,7 +138,7 @@ for (int row = 0; row < B_TOPK; row += 4) {
 }
 ```
 
-另一个前提是 KV 必须在 head 之间共享，否则取数量要乘上头数。NSA 已经意识到这点，它在 GQA 组内共享选择结果。[2] DSA 走得更彻底，用 MLA 的 MQA 模式，所有 query head 共用同一组 latent，选一次、读一次。论文也写明，kernel 层面每个 KV 条目必须被多个 query 共享。[1] 这里需要的是共享本身，选 MLA 的直接原因则是要从 V3.1-Terminus 续训。
+另一个前提是 KV 必须在 head 之间共享，否则读取量要乘上头数。NSA 已经意识到这点，它在 GQA 组内共享选择结果。[2] DSA 走得更彻底，用 MLA 的 MQA 模式，所有 query head 共用同一组 latent，选一次、读一次。论文也写明，kernel 层面每个 KV 条目必须被多个 query 共享。[1] 这里需要的是共享本身，选 MLA 的直接原因则是要从 V3.1-Terminus 续训。
 
 排序也要专门写。$k=2048$ 时优先队列类算法耗时增长很快，TensorRT-LLM 用 radix select，候选少于 2048 后转并行排序。在 B200 上处理 $64\times 9295$ 的分数矩阵，平均 14.3 微秒，`torch.topk` 是 106.1 微秒。[9]
 
@@ -182,16 +165,13 @@ $k$ 固定意味着稀疏率不是常数，上下文越长越稀疏。代入 $k=
 
 这和实测很接近。LongCat 在 $k=2048$ 的解码中测得，indexer 和稀疏注意力在约 100K 时持平，1024K 时 indexer 占单层延迟的 90%。[13]
 
-所以 DSA 的节省有上限：$N$ 足够大时，总成本趋近稠密 MLA 的 $c_{\mathrm{idx}}/c_{\mathrm{main}}\approx 2.9\%$。论文也说得很明白，主注意力降到 $O(Lk)$，indexer 仍是 $O(L^2)$。[1]
+所以 DSA 的节省有上限：$N$ 足够大时，单 query 总成本趋近稠密 MLA 的 $c_{\mathrm{idx}}/c_{\mathrm{main}}\approx 2.9\%$。换算到整段长度为 $N$ 的序列（论文记为 $L$），主注意力降到 $O(Nk)$，indexer 仍是 $O(N^2)$。[1]
 
-实际节省也小于 FLOPs 账面。按上表，128K 时 DSA 的计算量只有稠密 MLA 的 4.5%，而 GLM-5 报告的是长序列 attention 计算减少约 1.5–2 倍，128K 时 GPU 成本减半；[4] K3.1 Pro 在长上下文解码时，每层读取的字节数约为稠密 MLA 的四分之一。[6]
-
-两者的差距，大致就是取数、排序和内存瓶颈吃掉的部分。
+实际节省也小于 FLOPs 账面。按上表，128K 时 DSA 的计算量只有稠密 MLA 的 4.5%，而 GLM-5 报告的是长序列 attention 计算减少约 1.5–2 倍，128K 时 GPU 成本减半；[4] K3.1 Pro 在长上下文解码时，每层读取的字节数约为稠密 MLA 的四分之一。[6] 两者的差距，大致就是随机读取（gather）、排序和内存瓶颈吃掉的部分。
 
 训练时还有一笔账。反向传播的 `scatter_add` 落在不规则的位置上，不同的 core 写到相同区域时只能串行，LongCat 把这列为 token 级选择的额外代价。[13]
 
-
-另外也有研究者认为，token 级方法只在大模型和 MLA 下才真正有效。[16] 这是竞争方案作者的看法，但也提醒我们，共识主要来自大规模的 MLA 模型。
+另外也有研究者认为，token 级方法只在大模型和 MLA 下才真正有效。[15] 这是竞争方案作者的看法，但也提醒我们，共识主要来自大规模的 MLA 模型。
 
 
 ## 参考
@@ -224,8 +204,6 @@ $k$ 固定意味着稀疏率不是常数，上下文越长越稀疏。代入 $k=
 
 [14] Sun et al., *Efficient Attention Mechanisms for Large Language Models: A Survey*, 2025. <https://arxiv.org/abs/2507.19595>
 
-[15] DeepSeek-V4.1-Flash 官方配置，`config.json`. <https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/raw/main/config.json>
+[15] *DashAttention: Differentiable and Adaptive Sparse Hierarchical Attention*, 2026，Related Work. <https://arxiv.org/abs/2605.18753>
 
-[16] *DashAttention: Differentiable and Adaptive Sparse Hierarchical Attention*, 2026，Related Work. <https://arxiv.org/abs/2605.18753>
-
-[17] DeepSeek-V3.2 官方权重索引与 safetensors 文件头（`self_attn.indexer.*`），参数量由张量形状相加得到. <https://huggingface.co/deepseek-ai/DeepSeek-V3.2/blob/main/model.safetensors.index.json>
+[16] DeepSeek-V3.2 官方权重索引与 safetensors 文件头（`self_attn.indexer.*`），参数量由张量形状相加得到. <https://huggingface.co/deepseek-ai/DeepSeek-V3.2/blob/main/model.safetensors.index.json>
