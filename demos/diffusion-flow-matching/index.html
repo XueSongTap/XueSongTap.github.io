@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Diffusion &amp; Flow Matching · 大白话交互讲解</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">DF</span>
+        <span class="brand-title">Diffusion &amp; Flow Matching · 交互图解</span>
+      </div>
+
+      <nav class="chapter-tabs" role="tablist" aria-label="章节切换">
+        <button type="button" class="chapter-tab is-active" role="tab" aria-selected="true" aria-controls="screen-1" data-target="1">
+          <span class="tab-num">01</span>
+          <span class="tab-label">加噪：三路同归</span>
+        </button>
+        <button type="button" class="chapter-tab" role="tab" aria-selected="false" aria-controls="screen-2" data-target="2">
+          <span class="tab-num">02</span>
+          <span class="tab-label">训练：单图学全局</span>
+        </button>
+        <button type="button" class="chapter-tab" role="tab" aria-selected="false" aria-controls="screen-3" data-target="3">
+          <span class="tab-num">03</span>
+          <span class="tab-label">生成：走回原图</span>
+        </button>
+        <button type="button" class="chapter-tab" role="tab" aria-selected="false" aria-controls="screen-4" data-target="4">
+          <span class="tab-num">04</span>
+          <span class="tab-label">拉直与论文换算</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <span class="kbd-hint" title="使用左右方向键切换章节">
+          <kbd>←</kbd><kbd>→</kbd> 切屏
+        </span>
+        <a class="back-link" href="/2026/12/13/diffusion-flow-matching-unified-math.html">← 返回博客原文</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage" id="app-stage">
+    <section class="screen is-active" id="screen-1" data-screen="1" role="tabpanel" aria-label="01 加噪：三路同归">
+      <div class="screen-placeholder">正在加载模块 01…</div>
+    </section>
+
+    <section class="screen" id="screen-2" data-screen="2" role="tabpanel" aria-hidden="true" aria-label="02 训练：单图学全局">
+      <div class="screen-placeholder">正在加载模块 02…</div>
+    </section>
+
+    <section class="screen" id="screen-3" data-screen="3" role="tabpanel" aria-hidden="true" aria-label="03 生成：走回原图">
+      <div class="screen-placeholder">正在加载模块 03…</div>
+    </section>
+
+    <section class="screen" id="screen-4" data-screen="4" role="tabpanel" aria-hidden="true" aria-label="04 拉直与论文换算">
+      <div class="screen-placeholder">正在加载模块 04…</div>
+    </section>
+  </main>
+
+  <script src="./math-engine.js"></script>
+  <script src="./screen-1-2.js"></script>
+  <script src="./screen-3-4.js"></script>
+</body>
+</html>

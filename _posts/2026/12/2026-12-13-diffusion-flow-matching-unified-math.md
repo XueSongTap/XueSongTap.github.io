@@ -13,6 +13,8 @@ tags: Diffusion FlowMatching
 
 <!--more-->
 
+> 交互式图解：[打开 Diffusion & Flow Matching 大白话交互讲解页](/demos/diffusion-flow-matching/)（可动手对比三种加噪走法与 5 套论文进度换算、拖动猫狗向量场验证单图训练误差拆解、体验 ODE/SDE 粒子生成与 Reflow 路线拉直）。
+
 ## 1. 加噪的三种写法：高斯情形下其实都是同一回事
 
 一句话结论：三种写法描述的是同一个对象——**给定数据点 $z$，时刻 $t$ 的带噪样本 $x_t$ 服从什么分布**。在高斯情形下，答案都是
