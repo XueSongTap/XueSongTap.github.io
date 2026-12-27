@@ -16,6 +16,8 @@ tags: LLM Agent AIInfra
 
 <!--more-->
 
+> 交互式图解：[打开 XGrammar 字节级 PDA 交互讲解页](/demos/xgrammar-pda/)（可单步试走 `"F"}` 等跨界 token、观察 128k→120 过滤与持久化栈 Trie 剪枝、体验 CPU-GPU 异步流水与 Coding Agent 转义拦截）。
+
 ## 1. 采样前拦截：为什么必须是「字节级 PDA」
 
 ### 1.1 逐 Token 掩码（Per-token Mask）卡在什么位置
